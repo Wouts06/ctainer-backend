@@ -3,3 +3,6 @@ node_modules
 .env
 
 /generated/prisma
+
+# Database dumps/backups — large, may hold real data, never commit
+render-db-backup-*.json

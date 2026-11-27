@@ -1,9 +1,19 @@
 import { z } from "zod";
 
+const waybillSchema = z.object({
+  mawbNumber: z.string().min(1),
+  pieces: z.coerce.number().int().positive().nullable().optional(),
+  sourceLoadSheets: z.array(z.string()).optional().default([])
+});
+
 export const createClearanceSchema = z.object({
   originBranchId: z.string().uuid(),
   destinationBranchId: z.string().uuid(),
   agentId: z.string().uuid(),
-  agentWaybill: z.string().min(1),
+  waybills: z.array(waybillSchema).min(1),
   manifestNumbers: z.array(z.string().min(1)).min(1)
+});
+
+export const loadSheetLookupSchema = z.object({
+  loadSheetNumbers: z.array(z.string().min(1)).min(1)
 });

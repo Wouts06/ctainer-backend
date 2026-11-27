@@ -24,6 +24,12 @@ export async function clearSuccess(req, res) {
     }
   });
 
+  // Resolve any still-open exceptions now that the balance has been cleared.
+  await prisma.clearanceException.updateMany({
+    where: { clearanceEventId: event.id, resolvedAt: null },
+    data: { resolvedAt: new Date(), resolvedByUserId: req.user.id }
+  });
+
   // Driver SSE
   broadcastEvent(req.user.branchId, {
     type: "EVENT_UPDATED",
@@ -44,6 +50,10 @@ export async function clearSuccess(req, res) {
 
 /**
  * Driver - Partial clearance
+ *
+ * Captures, per affected MAWB, how many pieces were short and (optionally)
+ * exactly which delivery numbers were received vs missing, so warehouse
+ * staff can pre-alert the right parties about which parcels are delayed.
  */
 export async function clearPartial(req, res) {
 
@@ -51,15 +61,58 @@ export async function clearPartial(req, res) {
 
     const input = partialSchema.parse(req.body);
 
-    const event = await prisma.clearanceEvent.update({
-      where: { id: input.clearanceEventId },
-      data: {
-        status: "PARTIAL_OPEN",
-        firstClearedAt: new Date(),
-        clearedAt: null,
-        clearedBy: { connect: { id: req.user.id } }
+    const event = await prisma.$transaction(async tx => {
+
+      const updated = await tx.clearanceEvent.update({
+        where: { id: input.clearanceEventId },
+        data: {
+          status: "PARTIAL_OPEN",
+          firstClearedAt: new Date(),
+          clearedAt: null,
+          clearedBy: { connect: { id: req.user.id } }
+        }
+      });
+
+      for (const item of input.items) {
+
+        const reason =
+          input.note?.trim() ||
+          `Short on arrival (${item.piecesShort} piece${item.piecesShort === 1 ? "" : "s"})`;
+
+        await tx.clearanceException.create({
+          data: {
+            clearanceEvent: { connect: { id: input.clearanceEventId } },
+            clearanceEventWaybill: { connect: { id: item.clearanceEventWaybillId } },
+            piecesShort: item.piecesShort,
+            reason,
+            deliveries: item.deliveries.length
+              ? {
+                  create: item.deliveries.map(d => ({
+                    deliveryNo: d.deliveryNo,
+                    pieceNumber: d.pieceNumber,
+                    totalPieces: d.totalPieces ?? null,
+                    received: d.received
+                  }))
+                }
+              : undefined
+          }
+        });
+
       }
-    });
+
+      if (input.note?.trim()) {
+        await tx.eventNote.create({
+          data: {
+            clearanceEvent: { connect: { id: input.clearanceEventId } },
+            user: { connect: { id: req.user.id } },
+            note: input.note.trim()
+          }
+        });
+      }
+
+      return updated;
+
+    }, { timeout: 15000, maxWait: 10000 });
 
     broadcastEvent(req.user.branchId, {
       type: "EVENT_UPDATED",
@@ -79,6 +132,11 @@ export async function clearPartial(req, res) {
   } catch (err) {
 
     console.error(err);
+
+    if (err.name === "ZodError") {
+      return res.status(400).json({ message: err.errors });
+    }
+
     res.status(500).json({ message: "Failed to partially clear event" });
 
   }
@@ -104,6 +162,17 @@ export async function clearFailed(req, res) {
         clearedAt: new Date(),
         clearedBy: { connect: { id: req.user.id } }
       }
+    });
+
+    // Resolve any still-open exceptions (e.g. from an earlier partial
+    // clearance) now that the event is being closed out as failed — done
+    // before creating the new one below so it isn't swept up too.
+    await tx.clearanceException.updateMany({
+      where: {
+        clearanceEventId: input.clearanceEventId,
+        resolvedAt: null
+      },
+      data: { resolvedAt: new Date(), resolvedByUserId: req.user.id }
     });
 
     await tx.clearanceException.create({
@@ -150,6 +219,12 @@ export async function adminOverride(req, res) {
     }
   });
 
+  // Resolve any still-open exceptions now that the event is force-closed.
+  await prisma.clearanceException.updateMany({
+    where: { clearanceEventId: event.id, resolvedAt: null },
+    data: { resolvedAt: new Date(), resolvedByUserId: req.user.id }
+  });
+
   broadcastEvent(event.destinationBranchId, {
     type: "EVENT_UPDATED",
     eventId: event.id,
@@ -183,6 +258,12 @@ export async function adminCloseSuccess(req, res) {
         status: "CLEARED_SUCCESS",
         clearedAt: new Date()
       }
+    });
+
+    // Resolve any still-open exceptions now that the balance has been cleared.
+    await prisma.clearanceException.updateMany({
+      where: { clearanceEventId: event.id, resolvedAt: null },
+      data: { resolvedAt: new Date(), resolvedByUserId: req.user.id }
     });
 
     broadcastEvent(event.destinationBranchId, {
@@ -227,6 +308,17 @@ export async function adminCloseFailed(req, res) {
           status: "CLEARED_FAILED",
           clearedAt: new Date()
         }
+      });
+
+      // Resolve any still-open exceptions (e.g. from an earlier partial
+      // clearance) now that the event is being closed out as failed —
+      // done before creating the new one below so it isn't swept up too.
+      await tx.clearanceException.updateMany({
+        where: {
+          clearanceEventId,
+          resolvedAt: null
+        },
+        data: { resolvedAt: new Date(), resolvedByUserId: req.user.id }
       });
 
       await tx.clearanceException.create({

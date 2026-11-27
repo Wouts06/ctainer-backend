@@ -56,6 +56,9 @@ model User {
 
   resolvedExceptions ClearanceException[] @relation("ResolvedBy")
 
+  eventNotes  EventNote[]
+  eventPhotos EventPhoto[]
+
   pushTokens PushToken[]
 
   createdAt DateTime @default(now())
@@ -89,7 +92,7 @@ model ClearanceEvent {
   agentId String
   agent   Agent @relation(fields: [agentId], references: [id])
 
-  agentWaybill String
+  waybills ClearanceEventWaybill[]
 
   originBranchId      String
   destinationBranchId String
@@ -109,9 +112,85 @@ model ClearanceEvent {
 
   manifests Manifest[] @relation("EventManifests")
   exceptions ClearanceException[]
+  notes      EventNote[]
+  photos     EventPhoto[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+}
+
+/* =========================
+   EVENT NOTES
+   A running, timestamped, attributed note log on an event — shown as
+   "last note" on the event card, with a button to view/add the full
+   history. A note added alongside a partial clearance is also recorded
+   here, in addition to becoming that shortage's reason text.
+========================= */
+
+model EventNote {
+  id               String @id @default(uuid())
+  clearanceEventId String
+  clearanceEvent   ClearanceEvent @relation(fields: [clearanceEventId], references: [id], onDelete: Cascade)
+
+  userId String
+  user   User @relation(fields: [userId], references: [id])
+
+  note String
+
+  createdAt DateTime @default(now())
+}
+
+/* =========================
+   EVENT PHOTOS
+   Photos a driver attaches to an event — e.g. the completed manual
+   waybill, or the pallets being handed over. Files are compressed/resized
+   client-side before upload to keep mobile data usage down, then stored
+   in Google Drive (driveFileId is Drive's file id; url is a public
+   "anyone with the link" viewable URL built from it).
+========================= */
+
+model EventPhoto {
+  id               String @id @default(uuid())
+  clearanceEventId String
+  clearanceEvent   ClearanceEvent @relation(fields: [clearanceEventId], references: [id], onDelete: Cascade)
+
+  uploadedByUserId String
+  uploadedBy       User @relation(fields: [uploadedByUserId], references: [id])
+
+  filename    String
+  driveFileId String?
+  url         String
+  caption     String?
+
+  createdAt DateTime @default(now())
+}
+
+/* =========================
+   CLEARANCE EVENT WAYBILLS (MAWBs)
+   One ClearanceEvent can have multiple Agent Waybill (MAWB)
+   numbers, each with its own, separately-allocated piece count.
+   MAWB numbers are deduplicated per event at the application layer.
+========================= */
+
+model ClearanceEventWaybill {
+  id               String   @id @default(uuid())
+  clearanceEventId String
+  clearanceEvent   ClearanceEvent @relation(fields: [clearanceEventId], references: [id], onDelete: Cascade)
+
+  mawbNumber String
+  pieces     Int?
+
+  // Load Sheet number(s) this MAWB was derived from at creation time
+  // (empty for a MAWB the user added manually). Lets the partial-clearance
+  // flow fetch the right load sheet's deliveries to scan against, without
+  // the driver having to re-identify which load sheet a MAWB came from.
+  sourceLoadSheets String[] @default([])
+
+  exceptions ClearanceException[]
+
+  createdAt DateTime @default(now())
+
+  @@unique([clearanceEventId, mawbNumber])
 }
 
 /* =========================
@@ -166,6 +245,14 @@ model ClearanceException {
   waybillId String?
   waybill   AgentWaybill? @relation(fields: [waybillId], references: [id])
 
+  // Which MAWB (of the new multi-waybill model) this shortage belongs to,
+  // and how many pieces of it were not clearable.
+  clearanceEventWaybillId String?
+  clearanceEventWaybill   ClearanceEventWaybill? @relation(fields: [clearanceEventWaybillId], references: [id])
+  piecesShort             Int?
+
+  deliveries ClearanceExceptionDelivery[]
+
   reason String
 
   resolvedAt        DateTime?
@@ -173,6 +260,31 @@ model ClearanceException {
   resolvedBy        User? @relation("ResolvedBy", fields: [resolvedByUserId], references: [id])
 
   createdAt DateTime @default(now())
+}
+
+/* =========================
+   EXCEPTION DELIVERY CROSS-REFERENCE
+   Records, per shortage, every delivery number expected from the source
+   load sheet(s) and whether it was scanned as received — so warehouse
+   staff can see exactly which parcels are delayed, not just a count.
+========================= */
+
+model ClearanceExceptionDelivery {
+  id          String @id @default(uuid())
+  exceptionId String
+  exception   ClearanceException @relation(fields: [exceptionId], references: [id], onDelete: Cascade)
+
+  deliveryNo  String
+  // Which individual piece of this delivery (parcel labels are printed
+  // per-piece, e.g. "F253330-2" = piece 2 of delivery F253330). A
+  // single-piece delivery is just piece 1.
+  pieceNumber Int
+  totalPieces Int?
+  received    Boolean @default(false)
+
+  createdAt DateTime @default(now())
+
+  @@unique([exceptionId, deliveryNo, pieceNumber])
 }
 
 /* =========================

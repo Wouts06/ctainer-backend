@@ -9,7 +9,8 @@ import {
   exportWaybillsAndManifests,
   driverProductivity,
   exceptionRecall,
-  partialOpenEvents
+  partialOpenEvents,
+  exportPartialEventsExcel
 } from "../controllers/reports.controller.js";
 
 const router = express.Router();
@@ -21,6 +22,13 @@ router.get(
   auth,
   requireRole(["ADMIN", "OFFICE"]),
   partialOpenEvents
+);
+
+router.get(
+  "/partial-events/export",
+  auth,
+  requireRole(["ADMIN", "OFFICE"]),
+  exportPartialEventsExcel
 );
 
 router.get(

@@ -1,5 +1,6 @@
 import prisma from "../prisma.js";
 import { addDays, startOfDay } from "date-fns";
+import ExcelJS from "exceljs";
 
 /* ===============================
    PARTIAL OPEN EVENTS (ADMIN)
@@ -11,12 +12,135 @@ export async function partialOpenEvents(req, res) {
       agent: true,
       originBranch: true,
       destinationBranch: true,
-      exceptions: { include: { waybill: true } }
+      waybills: true,
+      notes: { include: { user: true }, orderBy: { createdAt: "desc" } },
+      photos: { include: { uploadedBy: true }, orderBy: { createdAt: "desc" } },
+      exceptions: {
+        where: { resolvedAt: null },
+        include: {
+          waybill: true,
+          clearanceEventWaybill: true,
+          deliveries: true
+        }
+      }
     },
     orderBy: { firstClearedAt: "desc" }
   });
 
   res.json(events);
+}
+
+/* ===============================
+   PARTIAL OPEN EVENTS — EXCEL EXPORT
+   Two tabs: Missing pieces and Received pieces, for warehouse staff to
+   pre-alert the right parties about delayed parcels.
+================================ */
+export async function exportPartialEventsExcel(req, res) {
+  try {
+    const { eventId } = req.query;
+
+    const events = await prisma.clearanceEvent.findMany({
+      where: {
+        status: "PARTIAL_OPEN",
+        ...(eventId ? { id: eventId } : {})
+      },
+      include: {
+        agent: true,
+        originBranch: true,
+        destinationBranch: true,
+        waybills: true,
+        exceptions: {
+          where: { resolvedAt: null },
+          include: { clearanceEventWaybill: true, deliveries: true }
+        }
+      },
+      orderBy: { firstClearedAt: "desc" }
+    });
+
+    const workbook = new ExcelJS.Workbook();
+
+    const columns = [
+      { header: "Agent", key: "agent", width: 20 },
+      { header: "MAWB", key: "mawb", width: 18 },
+      { header: "Origin", key: "origin", width: 16 },
+      { header: "Destination", key: "destination", width: 16 },
+      { header: "Delivery No", key: "deliveryNo", width: 18 },
+      { header: "Piece", key: "piece", width: 10 },
+      { header: "Total Pieces", key: "totalPieces", width: 14 },
+      { header: "Pieces Short", key: "piecesShort", width: 14 },
+      { header: "First Cleared", key: "firstCleared", width: 20 }
+    ];
+
+    const missingSheet = workbook.addWorksheet("Missing");
+    missingSheet.columns = columns;
+
+    const receivedSheet = workbook.addWorksheet("Received");
+    receivedSheet.columns = columns;
+
+    for (const e of events) {
+      for (const ex of e.exceptions) {
+
+        const mawb = ex.clearanceEventWaybill?.mawbNumber || "";
+
+        if (!ex.deliveries?.length) {
+          // No delivery-level scan data for this shortage — still record
+          // it on the Missing tab so it isn't silently dropped.
+          missingSheet.addRow({
+            agent: e.agent.name,
+            mawb,
+            origin: e.originBranch.name,
+            destination: e.destinationBranch.name,
+            deliveryNo: "",
+            piece: "",
+            totalPieces: "",
+            piecesShort: ex.piecesShort ?? "",
+            firstCleared: e.firstClearedAt || ""
+          });
+          continue;
+        }
+
+        for (const d of ex.deliveries) {
+          const row = {
+            agent: e.agent.name,
+            mawb,
+            origin: e.originBranch.name,
+            destination: e.destinationBranch.name,
+            deliveryNo: d.deliveryNo,
+            piece: d.pieceNumber,
+            totalPieces: d.totalPieces ?? "",
+            piecesShort: ex.piecesShort ?? "",
+            firstCleared: e.firstClearedAt || ""
+          };
+
+          if (d.received) {
+            receivedSheet.addRow(row);
+          } else {
+            missingSheet.addRow(row);
+          }
+        }
+      }
+    }
+
+    const filename = eventId
+      ? `partial-clearance-${eventId.slice(0, 8)}.xlsx`
+      : "partial-clearance-exceptions.xlsx";
+
+    res.setHeader(
+      "Content-Type",
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    );
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename=${filename}`
+    );
+
+    await workbook.xlsx.write(res);
+    res.end();
+
+  } catch (err) {
+    console.error("EXPORT PARTIAL EVENTS EXCEL ERROR:", err);
+    res.status(500).json({ message: "Excel export failed" });
+  }
 }
 
 /* ===============================
@@ -202,7 +326,8 @@ export async function exportWaybillsAndManifests(req, res) {
         agent: true,
         originBranch: true,
         destinationBranch: true,
-        manifests: true
+        manifests: true,
+        waybills: true
       },
       orderBy: { createdAt: "desc" }
     });
@@ -224,12 +349,14 @@ export async function exportWaybillsAndManifests(req, res) {
     const rows = [];
 
     for (const e of events) {
+      const waybillLabel = e.waybills.map(w => w.mawbNumber).join("; ");
+
       if (e.manifests.length) {
         for (const m of e.manifests) {
           rows.push([
             e.agent.name,
             e.agent.transportType,
-            e.agentWaybill,
+            waybillLabel,
             m.manifestNumber,
             e.originBranch.name,
             e.destinationBranch.name,
@@ -244,7 +371,7 @@ export async function exportWaybillsAndManifests(req, res) {
         rows.push([
           e.agent.name,
           e.agent.transportType,
-          e.agentWaybill,
+          waybillLabel,
           "",
           e.originBranch.name,
           e.destinationBranch.name,
@@ -315,7 +442,8 @@ export async function exceptionRecall(req, res) {
           include: {
             agent: true,
             originBranch: true,
-            destinationBranch: true
+            destinationBranch: true,
+            waybills: true
           }
         }
       },

@@ -1,8 +1,16 @@
 import express from "express";
 import auth from "../middleware/auth.middleware.js";
 import { requireRole } from "../middleware/role.middleware.js";
-import { getAvailableClearanceEvents } from "../controllers/clearance.controller.js";
-import { createClearanceEvent } from "../controllers/clearance.controller.js";
+import upload from "../middleware/upload.middleware.js";
+import {
+  getAvailableClearanceEvents,
+  createClearanceEvent,
+  lookupLoadSheetWaybills,
+  getLoadSheetDeliveries,
+  addEventNote,
+  addEventPhoto,
+  deleteEventPhoto
+} from "../controllers/clearance.controller.js";
 
 const router = express.Router();
 
@@ -17,7 +25,29 @@ router.get(
   getAvailableClearanceEvents
 );
 
-export default router;
+/**
+ * Look up Load Sheet numbers against CourierMate's Mobile API, returning
+ * each load sheet's MAWB number + pieces, plus a deduplicated MAWB list.
+ * POST /clearance/loadsheet-lookup  { loadSheetNumbers: string[] }
+ */
+router.post(
+  "/loadsheet-lookup",
+  auth,
+  requireRole(["ADMIN", "OFFICE", "DRIVER"]),
+  lookupLoadSheetWaybills
+);
+
+/**
+ * Look up the deliveries tied to one or more Load Sheet numbers, for the
+ * driver to scan against during a partial clearance.
+ * POST /clearance/loadsheet-deliveries  { loadSheetNumbers: string[] }
+ */
+router.post(
+  "/loadsheet-deliveries",
+  auth,
+  requireRole(["ADMIN", "OFFICE", "DRIVER"]),
+  getLoadSheetDeliveries
+);
 
 router.post(
   "/",
@@ -25,3 +55,35 @@ router.post(
   requireRole(["ADMIN", "OFFICE", "DRIVER"]),
   createClearanceEvent
 );
+
+/**
+ * Add a timestamped, attributed note to an event (Events + Exceptions views).
+ * POST /clearance/:eventId/notes  { note: string }
+ */
+router.post(
+  "/:eventId/notes",
+  auth,
+  requireRole(["ADMIN", "OFFICE", "DRIVER"]),
+  addEventNote
+);
+
+/**
+ * Attach a photo to an event (manual waybill, pallets handed over).
+ * POST /clearance/:eventId/photos  multipart/form-data, field "photo"
+ */
+router.post(
+  "/:eventId/photos",
+  auth,
+  requireRole(["ADMIN", "OFFICE", "DRIVER"]),
+  upload.single("photo"),
+  addEventPhoto
+);
+
+router.delete(
+  "/:eventId/photos/:photoId",
+  auth,
+  requireRole(["ADMIN", "OFFICE", "DRIVER"]),
+  deleteEventPhoto
+);
+
+export default router;

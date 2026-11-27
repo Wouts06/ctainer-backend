@@ -70,7 +70,14 @@ export async function getAdminEvents(req, res) {
         agent: true,
         originBranch: true,
         destinationBranch: true,
-        manifests: true
+        manifests: true,
+        waybills: true,
+        notes: { include: { user: true }, orderBy: { createdAt: "desc" } },
+        photos: { include: { uploadedBy: true }, orderBy: { createdAt: "desc" } },
+        exceptions: {
+          where: { resolvedAt: null },
+          include: { clearanceEventWaybill: true, deliveries: true }
+        }
       },
       orderBy: {
         createdAt: "desc"
