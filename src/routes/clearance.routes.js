@@ -49,10 +49,21 @@ router.post(
   getLoadSheetDeliveries
 );
 
+/**
+ * Create a clearance event. Accepts a plain JSON body as before, or
+ * multipart/form-data (field "photos", up to 10) when the driver attaches
+ * photos (manual waybill, pallets) at creation time — since the lodging
+ * driver never sees the event again once it's submitted to the
+ * receiving branch. When multipart, non-file fields (waybills,
+ * manifestNumbers) arrive as JSON strings and are parsed in the
+ * controller. Multer ignores non-multipart requests, so plain JSON
+ * creates are unaffected.
+ */
 router.post(
   "/",
   auth,
   requireRole(["ADMIN", "OFFICE", "DRIVER"]),
+  upload.array("photos", 10),
   createClearanceEvent
 );
 

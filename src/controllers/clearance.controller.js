@@ -208,6 +208,25 @@ export async function createClearanceEvent(req, res) {
 
     let input = { ...req.body };
 
+    // When the request is multipart/form-data (photos attached at
+    // creation time), these arrive as JSON-encoded strings rather than
+    // real arrays — parse them back before validating.
+    if (typeof input.waybills === "string") {
+      try {
+        input.waybills = JSON.parse(input.waybills);
+      } catch {
+        return res.status(400).json({ message: "Invalid waybills payload" });
+      }
+    }
+
+    if (typeof input.manifestNumbers === "string") {
+      try {
+        input.manifestNumbers = JSON.parse(input.manifestNumbers);
+      } catch {
+        return res.status(400).json({ message: "Invalid manifestNumbers payload" });
+      }
+    }
+
     if (req.user.role === "DRIVER") {
 
       if (!req.user.branchId) {
@@ -297,6 +316,42 @@ export async function createClearanceEvent(req, res) {
       },
       { timeout: 15000, maxWait: 10000 }
     );
+
+    /* -------------------------------
+       PHOTOS ATTACHED AT CREATION TIME
+       (manual waybill / pallets handed over — the lodging driver has no
+       other chance to add these once the event is submitted, so they're
+       uploaded here rather than requiring a follow-up visit to the event)
+    -------------------------------- */
+    if (Array.isArray(req.files) && req.files.length > 0) {
+      for (const file of req.files) {
+        try {
+          const filename = `event-${event.id}-${Date.now()}-${Math.random()
+            .toString(36)
+            .slice(2, 8)}.jpg`;
+
+          const { fileId, url } = await uploadPhotoToDrive(
+            file.buffer,
+            filename,
+            file.mimetype
+          );
+
+          await prisma.eventPhoto.create({
+            data: {
+              clearanceEvent: { connect: { id: event.id } },
+              uploadedBy: { connect: { id: req.user.id } },
+              filename,
+              driveFileId: fileId,
+              url
+            }
+          });
+        } catch (photoErr) {
+          // Don't let a single failed photo upload fail the whole event
+          // creation — the event itself is already saved by this point.
+          console.error("CREATE-TIME PHOTO UPLOAD ERROR:", photoErr);
+        }
+      }
+    }
 
     /* -------------------------------
        PUSH NOTIFICATIONS
