@@ -11,7 +11,8 @@ export const createClearanceSchema = z.object({
   destinationBranchId: z.string().uuid(),
   agentId: z.string().uuid(),
   waybills: z.array(waybillSchema).min(1),
-  manifestNumbers: z.array(z.string().min(1)).min(1)
+  manifestNumbers: z.array(z.string().min(1)).min(1),
+  sameDayExpress: z.boolean().optional().default(false)
 });
 
 export const loadSheetLookupSchema = z.object({

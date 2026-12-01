@@ -51,8 +51,9 @@ model User {
   resetToken         String?
   resetTokenExpiry   DateTime?
 
-  createdEvents   ClearanceEvent[] @relation("CreatedEvents")
-  clearedEvents   ClearanceEvent[] @relation("ClearedEvents")
+  createdEvents       ClearanceEvent[] @relation("CreatedEvents")
+  clearedEvents       ClearanceEvent[] @relation("ClearedEvents")
+  firstClearedEvents  ClearanceEvent[] @relation("FirstClearedEvents")
 
   resolvedExceptions ClearanceException[] @relation("ResolvedBy")
 
@@ -101,8 +102,17 @@ model ClearanceEvent {
 
   status ClearanceStatus @default(LODGED)
 
+  // Same Day Express: clearable by the destination branch within a few
+  // hours of lodging, instead of the agent's usual 1 (air) / 3 (road) days.
+  sameDayExpress Boolean @default(false)
+
+  // Closed in bulk by an admin ("fresh start" clean-up of old events).
+  bulkCleared Boolean @default(false)
+
   expectedClearableAt DateTime
-  firstClearedAt      DateTime?
+  firstClearedAt       DateTime?
+  firstClearedByUserId String?
+  firstClearedBy       User? @relation("FirstClearedEvents", fields: [firstClearedByUserId], references: [id])
   clearedAt           DateTime?
   clearedByUserId     String?
   clearedBy           User? @relation("ClearedEvents", fields: [clearedByUserId], references: [id])

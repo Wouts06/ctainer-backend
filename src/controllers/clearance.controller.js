@@ -1,11 +1,11 @@
 import prisma from "../prisma.js";
 import { z } from "zod";
-import { addDays, startOfDay } from "date-fns";
+import { addDays, addHours, startOfDay } from "date-fns";
 import { createClearanceSchema, loadSheetLookupSchema } from "../validators/clearance.validator.js";
 import admin from "../utils/firebase.js";
 import { broadcastEvent } from "../routes/driver-live.routes.js";
 import { broadcastAdminEvent } from "../routes/admin-live.routes.js"; // ✅ NEW
-import { lookupLoadSheets } from "../utils/couriermate.js";
+import { lookupLoadSheets, getDeliveryDetail } from "../utils/couriermate.js";
 import { uploadPhotoToDrive, deletePhotoFromDrive } from "../utils/googleDrive.js";
 
 /* ======================================================
@@ -91,9 +91,111 @@ export async function getLoadSheetDeliveries(req, res) {
 }
 
 /* ======================================================
+   DELIVERY DETAIL LOOKUP (CourierMate Mobile API)
+   Sender/recipient contact detail for one delivery number — the Event
+   Detail page's clickable delivery-number popup.
+====================================================== */
+export async function getDeliveryDetailById(req, res) {
+  try {
+    const { deliveryNo } = req.params;
+
+    const { ok, record, error } = await getDeliveryDetail(deliveryNo);
+
+    if (!ok) {
+      return res.status(404).json({ message: error || "Delivery not found" });
+    }
+
+    res.json(record);
+  } catch (err) {
+    console.error("GET DELIVERY DETAIL ERROR:", err);
+    res.status(500).json({ message: "Delivery lookup failed" });
+  }
+}
+
+/* ======================================================
+   EVENT INFO — read-only summary (the page a push notification opens)
+   No actions, just the facts. Drivers can only see events lodged from
+   or to their own branch; admin/office can see any.
+====================================================== */
+export async function getEventInfo(req, res) {
+  try {
+    const { eventId } = req.params;
+
+    const event = await prisma.clearanceEvent.findUnique({
+      where: { id: eventId },
+      include: {
+        agent: true,
+        originBranch: true,
+        destinationBranch: true,
+        waybills: true,
+        manifests: true,
+        notes: { include: { user: true }, orderBy: { createdAt: "desc" } }
+      }
+    });
+
+    if (!event) {
+      return res.status(404).json({ message: "Event not found" });
+    }
+
+    if (
+      req.user.role === "DRIVER" &&
+      req.user.branchId !== event.originBranchId &&
+      req.user.branchId !== event.destinationBranchId
+    ) {
+      return res.status(403).json({ message: "Not your branch's event" });
+    }
+
+    res.json({
+      id: event.id,
+      status: event.status,
+      sameDayExpress: event.sameDayExpress,
+      expectedClearableAt: event.expectedClearableAt,
+      createdAt: event.createdAt,
+      agent: { name: event.agent?.name, transportType: event.agent?.transportType },
+      originBranch: { name: event.originBranch?.name },
+      destinationBranch: { name: event.destinationBranch?.name },
+      waybills: event.waybills.map(w => ({
+        mawbNumber: w.mawbNumber,
+        pieces: w.pieces,
+        sourceLoadSheets: w.sourceLoadSheets
+      })),
+      manifests: event.manifests.map(m => ({ manifestNumber: m.manifestNumber })),
+      notes: event.notes.map(n => ({
+        id: n.id,
+        note: n.note,
+        createdAt: n.createdAt,
+        user: { name: n.user?.name }
+      }))
+    });
+  } catch (err) {
+    console.error("GET EVENT INFO ERROR:", err);
+    res.status(500).json({ message: "Failed to load event info" });
+  }
+}
+
+/* ======================================================
    PUSH NOTIFICATION — NOTIFY DRIVERS OF NEW EVENT
 ====================================================== */
-async function notifyBranchDrivers(branchId, event, waybillLabel) {
+const PUSH_TIMEZONE = "Africa/Johannesburg";
+
+// How long a Same Day Express event has to be cleared by the destination
+// branch, counted from when it's lodged.
+const SAME_DAY_EXPRESS_HOURS = 4;
+
+/** "Fri, 05 Dec" for a normal event, or "Tue, 02 Dec, 16:30" for an
+ *  express one (where the time of day matters). */
+function formatClearable(date, express) {
+  const opts = {
+    timeZone: PUSH_TIMEZONE,
+    weekday: "short",
+    day: "2-digit",
+    month: "short",
+    ...(express ? { hour: "2-digit", minute: "2-digit", hour12: false } : {})
+  };
+  return date.toLocaleString("en-ZA", opts);
+}
+
+async function notifyBranchDrivers(branchId, event, info) {
 
   try {
 
@@ -116,15 +218,32 @@ async function notifyBranchDrivers(branchId, event, waybillLabel) {
       return;
     }
 
+    const { agentName, originName, destinationName, waybillLabel } = info;
+
+    const title = event.sameDayExpress
+      ? `⚡ SAME DAY EXPRESS — ${agentName}`
+      : `New Clearing Event — ${agentName}`;
+
+    const body =
+      `${originName} → ${destinationName}\n` +
+      `Clearable: ${formatClearable(event.expectedClearableAt, event.sameDayExpress)}\n` +
+      waybillLabel;
+
+    // Data-only message (no `notification` block): the service worker
+    // builds the notification itself from these fields, so it controls
+    // what happens on tap — opening the read-only event info page —
+    // instead of the browser just opening the site root (which landed
+    // on the login screen). All values must be strings.
     await admin.messaging().sendEachForMulticast({
       tokens: registrationTokens,
-      notification: {
-        title: "New Clearing Event",
-        body: `${waybillLabel} ready for clearance`
-      },
       data: {
-        eventId: String(event.id)
-      }
+        title,
+        body,
+        eventId: String(event.id),
+        url: `event-info/${event.id}`
+      },
+      android: { priority: "high" },
+      webpush: { headers: { Urgency: "high" } }
     });
 
   } catch (err) {
@@ -227,6 +346,11 @@ export async function createClearanceEvent(req, res) {
       }
     }
 
+    // Multipart form fields are always strings — "true"/"false" here.
+    if (typeof input.sameDayExpress === "string") {
+      input.sameDayExpress = input.sameDayExpress === "true";
+    }
+
     if (req.user.role === "DRIVER") {
 
       if (!req.user.branchId) {
@@ -277,6 +401,12 @@ export async function createClearanceEvent(req, res) {
       expectedClearableAt = addDays(expectedClearableAt, 3);
     }
 
+    // Same Day Express overrides the agent's usual turnaround: it's due
+    // within hours of lodging, not days.
+    if (parsed.sameDayExpress) {
+      expectedClearableAt = addHours(new Date(), SAME_DAY_EXPRESS_HOURS);
+    }
+
     // A single create with nested connectOrCreate for manifests (instead
     // of a create + one upsert per manifest + a follow-up update) avoids
     // a sequential round-trip to the DB per manifest number. That extra
@@ -294,6 +424,7 @@ export async function createClearanceEvent(req, res) {
             agent: { connect: { id: parsed.agentId } },
             createdBy: { connect: { id: req.user.id } },
             expectedClearableAt,
+            sameDayExpress: parsed.sameDayExpress,
             status: "IN_TRANSIT",
             waybills: {
               create: dedupedWaybills.map(w => ({
@@ -356,11 +487,17 @@ export async function createClearanceEvent(req, res) {
     /* -------------------------------
        PUSH NOTIFICATIONS
     -------------------------------- */
-    notifyBranchDrivers(
-      parsed.destinationBranchId,
-      event,
-      dedupedWaybills.map(w => w.mawbNumber).join(", ")
-    );
+    const branches = await prisma.branch.findMany({
+      where: { id: { in: [parsed.originBranchId, parsed.destinationBranchId] } }
+    });
+    const branchName = id => branches.find(b => b.id === id)?.name || "Unknown branch";
+
+    notifyBranchDrivers(parsed.destinationBranchId, event, {
+      agentName: agent.name,
+      originName: branchName(parsed.originBranchId),
+      destinationName: branchName(parsed.destinationBranchId),
+      waybillLabel: dedupedWaybills.map(w => w.mawbNumber).join(", ")
+    });
 
     /* -------------------------------
        DRIVER SSE

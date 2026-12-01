@@ -68,6 +68,7 @@ export async function clearPartial(req, res) {
         data: {
           status: "PARTIAL_OPEN",
           firstClearedAt: new Date(),
+          firstClearedBy: { connect: { id: req.user.id } },
           clearedAt: null,
           clearedBy: { connect: { id: req.user.id } }
         }
@@ -215,7 +216,8 @@ export async function adminOverride(req, res) {
     where: { id: clearanceEventId },
     data: {
       status: "ADMIN_CLOSED",
-      clearedAt: new Date()
+      clearedAt: new Date(),
+      clearedBy: { connect: { id: req.user.id } }
     }
   });
 
@@ -256,7 +258,8 @@ export async function adminCloseSuccess(req, res) {
       where: { id: clearanceEventId },
       data: {
         status: "CLEARED_SUCCESS",
-        clearedAt: new Date()
+        clearedAt: new Date(),
+        clearedBy: { connect: { id: req.user.id } }
       }
     });
 
@@ -306,7 +309,8 @@ export async function adminCloseFailed(req, res) {
         where: { id: clearanceEventId },
         data: {
           status: "CLEARED_FAILED",
-          clearedAt: new Date()
+          clearedAt: new Date(),
+          clearedBy: { connect: { id: req.user.id } }
         }
       });
 

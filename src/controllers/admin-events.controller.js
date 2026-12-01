@@ -91,3 +91,52 @@ export async function getAdminEvents(req, res) {
     res.status(500).json({ message: "Failed to load admin events" });
   }
 }
+
+/**
+ * Full detail for a single event — everything the Event Detail page
+ * shows: the lifecycle timeline (who lodged/cleared/partially cleared
+ * it and when), every MAWB with its source load sheets, every note and
+ * photo, and every exception this event has ever had (resolved and
+ * unresolved) with its full missing/received delivery breakdown — not
+ * just the still-open ones getAdminEvents returns.
+ */
+export async function getAdminEventDetail(req, res) {
+  try {
+
+    const { id } = req.params;
+
+    const event = await prisma.clearanceEvent.findUnique({
+      where: { id },
+      include: {
+        agent: true,
+        originBranch: true,
+        destinationBranch: true,
+        manifests: true,
+        waybills: true,
+        createdBy: true,
+        clearedBy: true,
+        firstClearedBy: true,
+        notes: { include: { user: true }, orderBy: { createdAt: "asc" } },
+        photos: { include: { uploadedBy: true }, orderBy: { createdAt: "desc" } },
+        exceptions: {
+          include: {
+            clearanceEventWaybill: true,
+            deliveries: { orderBy: { deliveryNo: "asc" } },
+            resolvedBy: true
+          },
+          orderBy: { createdAt: "asc" }
+        }
+      }
+    });
+
+    if (!event) {
+      return res.status(404).json({ message: "Event not found" });
+    }
+
+    res.json(event);
+
+  } catch (err) {
+    console.error("Admin event detail error:", err);
+    res.status(500).json({ message: "Failed to load event detail" });
+  }
+}
