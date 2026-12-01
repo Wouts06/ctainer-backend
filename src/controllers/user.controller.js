@@ -6,7 +6,7 @@ import bcrypt from "bcrypt";
 ========================= */
 export async function listUsers(req, res) {
   const users = await prisma.user.findMany({
-    include: { branch: true },
+    select: { id: true, name: true, email: true, role: true, active: true, branchId: true, branch: true, createdAt: true },
     orderBy: { createdAt: "desc" }
   });
 
@@ -40,7 +40,7 @@ export async function createUser(req, res) {
     }
   });
 
-  res.status(201).json(user);
+  res.status(201).json({ id: user.id, name: user.name, email: user.email, role: user.role });
 }
 
 /* =========================
@@ -57,5 +57,5 @@ export async function toggleActive(req, res) {
     data: { active: !user.active }
   });
 
-  res.json(updated);
+  res.json({ id: updated.id, active: updated.active });
 }

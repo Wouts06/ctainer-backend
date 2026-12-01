@@ -51,6 +51,9 @@ model User {
   resetToken         String?
   resetTokenExpiry   DateTime?
 
+  lastLoginAt        DateTime?
+  loginAudits        LoginAudit[]
+
   createdEvents       ClearanceEvent[] @relation("CreatedEvents")
   clearedEvents       ClearanceEvent[] @relation("ClearedEvents")
   firstClearedEvents  ClearanceEvent[] @relation("FirstClearedEvents")
@@ -309,4 +312,29 @@ model PushToken {
   createdAt DateTime @default(now())
 
   user User @relation(fields: [userId], references: [id])
+}
+
+/* =========================
+   LOGIN AUDIT
+   One row per sign-in related event (successful/failed login, password
+   reset requested/completed). userId is null for attempts against an
+   unknown email.
+========================= */
+
+model LoginAudit {
+  id        String   @id @default(uuid())
+
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  email     String
+  event     String   // LOGIN_SUCCESS | LOGIN_FAILED | PASSWORD_RESET_REQUESTED | PASSWORD_RESET
+  detail    String?
+  ip        String?
+  userAgent String?
+
+  createdAt DateTime @default(now())
+
+  @@index([userId, createdAt])
+  @@index([createdAt])
 }

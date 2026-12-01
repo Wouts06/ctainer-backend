@@ -5,7 +5,8 @@ import {
   listUsers,
   createUser,
   updateUserStatus,
-  adminResetPassword
+  adminResetPassword,
+  getUserLoginAudit
 } from "../controllers/user-admin.controller.js";
 
 const router = express.Router();
@@ -21,6 +22,8 @@ router.patch(
   requireRole(["ADMIN"]),
   updateUserStatus
 );
+
+router.get("/:id/login-audit", auth, requireRole(["ADMIN"]), getUserLoginAudit);
 
 router.post(
   "/:id/reset-password",

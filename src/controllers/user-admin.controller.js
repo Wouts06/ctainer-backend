@@ -6,8 +6,16 @@ import bcrypt from "bcryptjs";
 ========================= */
 export async function listUsers(req, res) {
   const users = await prisma.user.findMany({
-    include: {
-      branch: true
+    select: {
+      id: true,
+      name: true,
+      email: true,
+      role: true,
+      active: true,
+      branchId: true,
+      branch: true,
+      lastLoginAt: true,
+      createdAt: true
     },
     orderBy: { createdAt: "desc" }
   });
@@ -42,7 +50,29 @@ export async function createUser(req, res) {
     }
   });
 
-  res.json(user);
+  res.json({
+    id: user.id,
+    name: user.name,
+    email: user.email,
+    role: user.role,
+    branchId: user.branchId
+  });
+}
+
+/* =========================
+   LOGIN HISTORY (audit trail) for one user
+========================= */
+export async function getUserLoginAudit(req, res) {
+  const { id } = req.params;
+
+  const rows = await prisma.loginAudit.findMany({
+    where: { userId: id },
+    orderBy: { createdAt: "desc" },
+    take: 50,
+    select: { id: true, event: true, detail: true, ip: true, userAgent: true, createdAt: true }
+  });
+
+  res.json(rows);
 }
 
 /* =========================
@@ -57,7 +87,7 @@ export async function updateUserStatus(req, res) {
     data: { active }
   });
 
-  res.json(user);
+  res.json({ id: user.id, active: user.active });
 }
 
 /* =========================
